@@ -163,7 +163,7 @@ function sidebar() {
       },
     }, "New playlist"),
     h("div", { className: "grow" }),
-    h("button", { className: "quiet", onclick: settings }, hasKey ? "Last.fm key" : "Add a Last.fm key"),
+    h("button", { className: "quiet", onclick: settings }, hasKey ? "Last.fm key" : "Last.fm key (optional)"),
   );
 }
 
@@ -383,9 +383,9 @@ function settings() {
   const saveKey = h("button", { type: "submit" }, "Save key");
   const dialog = h("dialog", { onclose: () => dialog.remove() },
     h("form", { onsubmit: (e: SubmitEvent) => { e.preventDefault(); if (key.value.trim()) store(key.value.trim()); } },
-      h("h2", {}, "Last.fm key"),
-      h("p", {}, "Last.fm knows which songs the same people play, which improves suggestions. A key is free and stays on this computer. Without one, Segue uses ListenBrainz."),
-      h("button", { type: "button", className: "link", onclick: () => go(KEY_PAGE) }, "Get a key from Last.fm"),
+      h("h2", {}, "Last.fm key (optional)"),
+      h("p", {}, "Last.fm knows which songs the same people play, which improves suggestions. You don't need this: Segue already uses ListenBrainz, which is free. Last.fm only allows it with a paid Last.fm Pro account. If you have one, you can add your key here. It stays on this computer."),
+      h("button", { type: "button", className: "link", onclick: () => go(KEY_PAGE) }, "Get a key from Last.fm (needs Pro)"),
       h("p", { className: "hint" }, "Fill in a name and your email there, and leave the rest empty. Copy the line called API key."),
       h("label", { htmlFor: "key" }, "API key"), key, problem,
       h("div", { className: "row" }, saveKey,
@@ -414,11 +414,9 @@ function render() {
 
 async function start() {
   [playlists, hasKey] = await Promise.all([api.loadPlaylists(), api.hasKey()]);
-  const first = !playlists.length && !hasKey;
   if (!playlists.length) playlists.push(blank());
   current = playlists[0];
   render();
-  if (first) settings();
   await getCurrentWebview().onDragDropEvent(({ payload }) => {
     document.body.classList.toggle("dropping", payload.type === "enter" || payload.type === "over");
     if (payload.type === "drop" && payload.paths.length) bringIn((on) => api.readFiles(payload.paths, on));

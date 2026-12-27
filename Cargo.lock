@@ -3142,7 +3142,7 @@ dependencies = [
 
 [[package]]
 name = "segue"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "segue-core",
  "serde",
@@ -3156,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "segue-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures",
  "lofty",

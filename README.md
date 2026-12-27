@@ -26,9 +26,11 @@ Windows and macOS show a warning because the app isn't signed.
 4. Play a preview, or open the song on Spotify, Pandora or YouTube.
 5. Rate songs up or down and press **Find more**. Ratings only affect the playlist they were made in.
 
-### Last.fm key
+### Last.fm key (optional)
 
-Suggestions are better with a free [Last.fm API key](https://www.last.fm/api/account/create). Segue asks for one when it first opens, and you can add it later at the bottom left. Without a key it uses [ListenBrainz](https://listenbrainz.org).
+You don't need a key. Segue gets its listening data from [ListenBrainz](https://listenbrainz.org), which is free.
+
+If you pay for [Last.fm Pro](https://www.last.fm/pro), you can also add a [Last.fm API key](https://www.last.fm/api/account/create) at the bottom left, and Segue will use both. Since December 2026, [Last.fm's terms](https://www.last.fm/api/tos) require an active Pro account for this.
 
 ## How it picks
 

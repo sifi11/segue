@@ -1,4 +1,4 @@
-//! Last.fm: songs played by the same people. Needs the user's own free API key.
+//! Last.fm: songs played by the same people. Optional: needs the user's own API key, which requires a paid Pro account.
 
 use super::{rescale, Neighbour};
 use crate::http::{self, told, Error, Http, Result};
@@ -48,7 +48,9 @@ async fn call(http: &Http, query: &[(&str, &str)]) -> Result<Option<Value>> {
     match v["error"].as_i64() {
         None => Ok(Some(v)),
         Some(6) => Ok(None),
-        Some(4 | 10 | 26) => told("Last.fm didn't accept that API key. Check that it was copied in full."),
+        Some(4 | 10 | 26) => {
+            told("Last.fm didn't accept that API key. Check that it was copied in full and that your Last.fm Pro account is active.")
+        }
         Some(29) => told("Last.fm asked Segue to slow down. Try again in a few minutes."),
         Some(_) => Err(Error::Status("Last.fm".into(), status)),
     }
