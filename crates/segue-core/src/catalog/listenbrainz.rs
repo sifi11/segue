@@ -2,7 +2,7 @@
 
 use super::{rescale, Neighbour};
 use crate::http::{self, Http, Result};
-use crate::song::{artist_key, main_title, normalize};
+use crate::song::{artist_key, main_title, normalize, part};
 use crate::Song;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -64,6 +64,7 @@ pub async fn search(http: &Http, words: &str) -> Result<Option<Song>> {
         .iter()
         .take(3)
         .map(|r| Song::new(&text(&r["artist_credit_name"]), &text(&r["recording_name"])))
+        .filter(|s| part(&s.title) == part(words))
         .find(|s| s.is_usable() && given.contains(&normalize(main_title(&s.title))) && given.contains(&artist_key(s.main_artist()))))
 }
 

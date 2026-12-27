@@ -2,7 +2,7 @@
 //! so Segue looks one up only when play is pressed and hands the address straight to the player.
 
 use crate::http::{self, Http, Result};
-use crate::song::{artist_key, main_title, normalize};
+use crate::song::{artist_key, main_title, normalize, title_key};
 use crate::Song;
 use serde::Serialize;
 use serde_json::Value;
@@ -25,9 +25,7 @@ fn pick(v: &Value, song: &Song) -> Option<Preview> {
     let want_artist = artist_key(song.main_artist());
     let same = |r: &&Value| {
         r["artistName"].as_str().is_some_and(|a| artist_key(a) == want_artist)
-            && r["trackName"]
-                .as_str()
-                .is_some_and(|t| normalize(main_title(t)) == normalize(main_title(&song.title)))
+            && r["trackName"].as_str().is_some_and(|t| title_key(t) == title_key(&song.title))
             && r["previewUrl"].as_str().is_some_and(|u| u.starts_with("https://"))
     };
     let rows: Vec<&Value> = v["results"].as_array()?.iter().filter(same).collect();
@@ -52,5 +50,7 @@ mod tests {
         let v = serde_json::json!({"results": [row("Cover Band", "Creep", "0"), row("Radiohead", "Creep (Acoustic)", "1"), row("Radiohead", "Creep", "2")]});
         assert_eq!(pick(&v, &Song::new("Radiohead", "Creep")).unwrap().url, "https://p/2");
         assert!(pick(&v, &Song::new("TLC", "Creep")).is_none());
+        let v = serde_json::json!({"results": [row("Pink Floyd", "Time (Part 1)", "1"), row("Pink Floyd", "Time, Pt. 2", "2")]});
+        assert_eq!(pick(&v, &Song::new("Pink Floyd", "Time (Part 2)")).unwrap().url, "https://p/2");
     }
 }
