@@ -3,65 +3,76 @@ import "./style.css";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type Import, type Playlist, type Song, type Suggestion } from "./api";
+import { api, type Change, type Changed, type Imported, type ListedSong, type Playlist, type Rating, type Song, type Suggestion } from "./api";
 import { h, icon } from "./dom";
 import { Player } from "./player";
 
 const KEY_PAGE = "https://www.last.fm/api/account/create";
 const app = document.querySelector<HTMLDivElement>("#app")!;
 
+/** The playlists as last sent by the app. `take` swaps in newer ones, so hold on to ids, not to these objects. */
 let playlists: Playlist[] = [];
 let current: Playlist;
 let hasKey = false;
 /** What the app is doing right now. Belongs to one playlist, so switching away doesn't misplace the result. */
-let busy: { on: Playlist; what: "import" | "find"; text: string } | null = null;
-let notes: { on: Playlist; from: "import" | "find"; text: string }[] = [];
+let busy: { on: number; what: "import" | "find"; text: string } | null = null;
+let notes: { on: number; from: "import" | "find"; text: string }[] = [];
 let draft = "";
 
 const player = new Player((text) => note("find", text));
 
 const artistsOf = (s: Song) => s.artists.join(", ");
-const usable = (s: Song) => s.title.trim() !== "" && (s.artists[0] ?? "").trim() !== "";
-const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-const same = (a: Song, b: Song) => plain(a.title) === plain(b.title) && plain(a.artists[0] ?? "") === plain(b.artists[0] ?? "");
 const message = (e: unknown) => (typeof e === "string" ? e : "Something went wrong. Try again.");
 
-function blank(): Playlist {
-  return { id: crypto.randomUUID(), name: "", songs: [], suggestions: [], disliked: [], count: 20, adventure: 0.25 };
-}
-
-function note(from: "import" | "find", text: string, on = current) {
+function note(from: "import" | "find", text: string, on = current.id) {
   notes.push({ on, from, text });
   render();
 }
 
-let saving = 0;
-function save() {
-  clearTimeout(saving);
-  saving = window.setTimeout(() => {
-    api.savePlaylists(playlists.filter((p) => p.songs.length || p.name)).catch((e) => note("import", message(e)));
-  }, 250);
+/** Swaps in a changed playlist and keeps what there is to say about it. Draws nothing. */
+function take(changed: Changed | null, from: "import" | "find") {
+  if (!changed) return;
+  const { playlist } = changed;
+  playlists = playlists.map((p) => (p.id === playlist.id ? playlist : p));
+  if (current.id === playlist.id) current = playlist;
+  notes.push(...changed.notes.map((text) => ({ on: playlist.id, from, text })));
 }
 
 /* Actions */
 
-async function bringIn(read: (on: (t: string) => void) => Promise<Import>) {
+/** Changes go one at a time, so that a search started right after one includes it. */
+let settled: Promise<unknown> = Promise.resolve();
+
+/** True when there is something new to say, which only a full `render` shows. */
+function change(what: Change, on = current.id): Promise<boolean> {
+  const done = settled.then(async () => {
+    const before = notes.length;
+    try {
+      take(await api.changePlaylist(on, what), "import");
+    } catch (e) {
+      notes.push({ on, from: "import", text: message(e) });
+    }
+    return notes.length > before;
+  });
+  settled = done;
+  return done;
+}
+
+const changeAndDraw = (what: Change) => change(what).then(render);
+
+async function bringIn(read: (on: number, progress: (t: string) => void) => Promise<Imported | null>) {
   if (busy) return;
-  const on = current;
+  const on = current.id;
   const job = (busy = { on, what: "import", text: "Reading" });
   notes = notes.filter((n) => n.on !== on);
   render();
   try {
-    const got = await read((t) => {
+    const got = await read(on, (t) => {
       job.text = t;
       showProgress();
     });
-    const fresh = got.songs.filter((s) => !on.songs.some((o) => same(o, s)));
-    on.songs.push(...fresh);
-    notes.push(...got.notes.map((text) => ({ on, from: "import" as const, text })));
-    if (got.songs.length && !fresh.length) notes.push({ on, from: "import", text: "Those songs are already in this playlist." });
-    if (got.songs.length) draft = "";
-    save();
+    take(got, "import");
+    if (got?.read) draft = "";
   } catch (e) {
     notes.push({ on, from: "import", text: message(e) });
   } finally {
@@ -72,44 +83,22 @@ async function bringIn(read: (on: (t: string) => void) => Promise<Import>) {
 
 async function chooseFiles() {
   const picked = await open({ multiple: true, filters: [{ name: "Audio", extensions: ["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"] }] });
-  if (picked?.length) await bringIn((on) => api.readFiles(picked, on));
+  if (picked?.length) await bringIn((id, on) => api.addFiles(id, picked, on));
 }
 
 async function find() {
   if (busy) return;
-  const on = current;
+  const on = current.id;
   const job = (busy = { on, what: "find", text: "Starting" });
   notes = notes.filter((n) => n.on !== on || n.from === "import");
   player.stop();
   render();
   try {
-    const out = await api.findSongs(
-      {
-        songs: on.songs,
-        liked: on.suggestions.filter((s) => s.vote === "up").map((s) => s.song),
-        disliked: on.disliked,
-        shown: on.suggestions.map((s) => s.song),
-        count: on.count,
-        adventure: on.adventure,
-      },
-      (t) => {
-        job.text = t;
-        showProgress();
-      },
-    );
-    const say = (text: string) => notes.push({ on, from: "find", text });
-    // New picks go on top. Songs turned down leave the list.
-    if (out.suggestions.length) {
-      on.suggestions = [...out.suggestions, ...on.suggestions.filter((s) => s.vote !== "down")];
-    } else {
-      say(on.suggestions.length ? "Nothing new turned up. Add more songs, or move the slider towards adventurous." : "Nothing turned up for these songs. Add a few more and try again.");
-    }
-    if (out.sampled) say(`This is a long playlist, so the search used ${out.sampled} songs spread evenly across it.`);
-    if (out.obscure.length) {
-      const n = out.obscure.length;
-      say(`${n} of your songs ${n === 1 ? "has" : "have"} too few logged plays to go on, so ${n === 1 ? "it" : "they"} had less say in these picks.`);
-    }
-    save();
+    await settled;
+    take(await api.findSongs(on, (t) => {
+      job.text = t;
+      showProgress();
+    }), "find");
   } catch (e) {
     notes.push({ on, from: "find", text: message(e) });
   } finally {
@@ -119,11 +108,31 @@ async function find() {
   }
 }
 
-function vote(s: Suggestion, way: "up" | "down") {
-  s.vote = s.vote === way ? undefined : way;
-  current.disliked = current.disliked.filter((d) => !same(d, s.song));
-  if (s.vote === "down") current.disliked.push(s.song);
-  save();
+async function startBlank() {
+  try {
+    const fresh = await api.blankPlaylist();
+    if (!playlists.some((p) => p.id === fresh.id)) playlists.push(fresh);
+    current = playlists.find((p) => p.id === fresh.id)!;
+    draft = "";
+    player.stop();
+    render();
+  } catch (e) {
+    note("import", message(e));
+  }
+}
+
+async function remove(gone: Playlist) {
+  try {
+    await settled;
+    const left = await api.deletePlaylist(gone.id);
+    playlists = left.playlists;
+    current = playlists.find((p) => p.id === current.id) ?? playlists[0];
+    notes.push(...left.notes.map((text) => ({ on: current.id, from: "import" as const, text })));
+    player.stop();
+    render();
+  } catch (e) {
+    note("import", message(e));
+  }
 }
 
 function go(url: string) {
@@ -152,48 +161,39 @@ function sidebar() {
     { className: "sidebar", aria: { label: "Playlists" } },
     h("div", { className: "brand" }, "Segue"),
     list,
-    h("button", {
-      className: "quiet",
-      onclick: () => {
-        current = playlists.find((p) => !p.songs.length && !p.name) ?? blank();
-        if (!playlists.includes(current)) playlists.push(current);
-        draft = "";
-        player.stop();
-        render();
-      },
-    }, "New playlist"),
+    h("button", { className: "quiet", onclick: startBlank }, "New playlist"),
     h("div", { className: "grow" }),
     h("button", { className: "quiet", onclick: settings }, hasKey ? "Last.fm key" : "Last.fm key (optional)"),
   );
 }
 
 function notices(from: "import" | "find") {
-  const mine = notes.filter((n) => n.on === current && n.from === from);
+  const mine = notes.filter((n) => n.on === current.id && n.from === from);
   if (!mine.length) return null;
   return h("ul", { className: "notes", aria: { live: "polite" } }, ...mine.map((n) =>
     h("li", {}, h("span", {}, n.text), h("button", { className: "bare", title: "Dismiss", aria: { label: "Dismiss" }, onclick: () => ((notes = notes.filter((x) => x !== n)), render()) }, icon("close")))));
 }
 
 function progress(what: "import" | "find") {
-  if (busy?.on !== current || busy.what !== what) return null;
+  if (busy?.on !== current.id || busy.what !== what) return null;
   return h("p", { className: "progress", aria: { live: "polite" } }, busy.text);
 }
 
 function showProgress() {
   const el = document.querySelector(".progress");
-  if (el && busy?.on === current) el.textContent = busy.text;
+  if (el && busy?.on === current.id) el.textContent = busy.text;
 }
 
-function songRow(s: Song) {
+function songRow(s: ListedSong) {
   const row = h("li", { className: "song" });
   const show = () => {
-    row.classList.toggle("unsure", s.needsCheck || !usable(s));
+    row.classList.toggle("unsure", s.needsCheck || !s.usable);
     row.replaceChildren(
       h("button", { className: "words", title: "Edit", onclick: edit },
         h("strong", {}, s.title || "No title"),
         h("span", {}, artistsOf(s) || "No artist yet"),
-        (!usable(s) || s.needsCheck) && h("em", {}, usable(s) ? "Couldn't confirm this one. Select to fix it." : "Couldn't match. Select to add the artist.")),
-      h("button", { className: "bare", title: "Remove", aria: { label: `Remove ${s.title}` }, onclick: () => ((current.songs = current.songs.filter((x) => x !== s)), save(), render()) }, icon("close")),
+        (!s.usable || s.needsCheck) && h("em", {}, s.usable ? "Couldn't confirm this one. Select to fix it." : "Couldn't match. Select to add the artist.")),
+      h("button", { className: "bare", title: "Remove", aria: { label: `Remove ${s.title}` }, onclick: () => changeAndDraw({ kind: "removeSong", id: s.id }) }, icon("close")),
     );
   };
   const edit = () => {
@@ -202,11 +202,7 @@ function songRow(s: Song) {
     const form = h("form", {
       onsubmit: (e: SubmitEvent) => {
         e.preventDefault();
-        s.title = title.value.trim();
-        if (artist.value.trim() !== artistsOf(s)) s.artists = artist.value.trim() ? [artist.value.trim()] : [];
-        s.needsCheck = false;
-        save();
-        render();
+        changeAndDraw({ kind: "editSong", id: s.id, title: title.value, artist: artist.value });
       },
       onkeydown: (e: KeyboardEvent) => e.key === "Escape" && show(),
     }, title, artist, h("button", { type: "submit" }, "Save"), h("button", { type: "button", className: "quiet", onclick: show }, "Cancel"));
@@ -218,7 +214,7 @@ function songRow(s: Song) {
 }
 
 function input() {
-  const reading = busy?.on === current && busy.what === "import";
+  const reading = busy?.on === current.id && busy.what === "import";
   const box = h("textarea", {
     id: "links",
     rows: 3,
@@ -228,17 +224,17 @@ function input() {
     onkeydown: (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && draft.trim()) {
         e.preventDefault();
-        bringIn((on) => api.readText(draft, on));
+        bringIn((id, on) => api.addText(id, draft, on));
       }
     },
   });
-  const add = h("button", { disabled: !draft.trim() || !!busy, onclick: () => bringIn((on) => api.readText(draft, on)) }, reading ? "Adding…" : "Add songs");
-  const name = h("input", { className: "name", value: current.name, placeholder: "Untitled playlist", aria: { label: "Playlist name" }, onchange: () => ((current.name = name.value.trim()), save(), render()) });
-  const unsure = current.songs.filter((s) => s.needsCheck || !usable(s));
+  const add = h("button", { disabled: !draft.trim() || !!busy, onclick: () => bringIn((id, on) => api.addText(id, draft, on)) }, reading ? "Adding…" : "Add songs");
+  const name = h("input", { className: "name", value: current.name, placeholder: "Untitled playlist", aria: { label: "Playlist name" }, onchange: () => changeAndDraw({ kind: "name", name: name.value }) });
+  const unsure = current.songs.filter((s) => s.needsCheck || !s.usable);
   const sorted = [...unsure, ...current.songs.filter((s) => !unsure.includes(s))];
   return h("section", { className: "input", aria: { label: "Your songs" } },
     h("div", { className: "title" }, name,
-      playlists.length > 1 && h("button", { className: "quiet small", onclick: remove }, "Delete")),
+      playlists.length > 1 && h("button", { className: "quiet small", onclick: confirmRemove }, "Delete")),
     h("label", { htmlFor: "links" }, "Paste links, one per line"),
     box,
     h("div", { className: "row" }, add, h("button", { className: "quiet", disabled: !!busy, onclick: chooseFiles }, "Choose audio files")),
@@ -250,7 +246,7 @@ function input() {
     h("ul", { className: "songs" }, ...sorted.map(songRow)));
 }
 
-function remove() {
+function confirmRemove() {
   const gone = current;
   const dialog = h("dialog", { onclose: () => dialog.remove() },
     h("h2", {}, `Delete ${gone.name || "this playlist"}?`),
@@ -258,12 +254,8 @@ function remove() {
     h("div", { className: "row" },
       h("button", {
         onclick: () => {
-          playlists = playlists.filter((p) => p !== gone);
-          current = playlists[0];
-          player.stop();
           dialog.close();
-          save();
-          render();
+          remove(gone);
         },
       }, "Delete playlist"),
       h("button", { className: "quiet", onclick: () => dialog.close() }, "Keep it")));
@@ -276,7 +268,7 @@ function crossfader() {
   const slider = h("input", {
     type: "range", id: "adventure", min: "0", max: "100", value: String(Math.round(current.adventure * 100)),
     oninput: () => ((current.adventure = Number(slider.value) / 100), paint()),
-    onchange: save,
+    onchange: () => change({ kind: "adventure", adventure: Number(slider.value) / 100 }).then((news) => news && render()),
   });
   const wrap = h("div", { className: "fader" }, h("label", { htmlFor: "adventure" }, "Familiar"), h("div", { className: "track" }, slider), h("label", { htmlFor: "adventure" }, "Adventurous"));
   const paint = () => {
@@ -288,16 +280,16 @@ function crossfader() {
 }
 
 function controls() {
-  const ready = current.songs.some(usable);
+  const ready = current.songs.some((s) => s.usable);
   const count = h("input", {
     type: "number", id: "count", min: "1", max: "100", value: String(current.count),
     onchange: () => {
-      current.count = Math.min(100, Math.max(1, Math.round(Number(count.value)) || 20));
-      count.value = String(current.count);
-      save();
+      const wanted = Math.min(100, Math.max(1, Math.round(Number(count.value)) || 20));
+      count.value = String(wanted);
+      change({ kind: "count", count: wanted }).then((news) => news && render());
     },
   });
-  const finding = busy?.on === current && busy.what === "find";
+  const finding = busy?.on === current.id && busy.what === "find";
   return h("div", { className: "controls" },
     crossfader(),
     h("div", { className: "row" },
@@ -325,18 +317,23 @@ function suggestionRow(s: Suggestion) {
     aria: { label: `Preview ${s.song.title}` },
   }, icon("play"));
   // Rating updates this row in place, so a preview keeps playing while you rate it.
+  const rate = async (rating: Rating) => {
+    const on = current.id;
+    const news = await change({ kind: "rate", id: s.id, rating }, on);
+    if (current.id !== on) return;
+    const now = current.suggestions.find((x) => x.id === s.id);
+    if (news || !now || !row.isConnected) return render();
+    row.className = `suggestion ${now.rating ?? ""}`;
+    thumbs.forEach((t, i) => t.setAttribute("aria-pressed", String(now.rating === (i ? "down" : "up"))));
+    document.querySelector<HTMLElement>(".rated")!.hidden = !current.suggestions.some((x) => x.rating);
+  };
   const thumbs = (["up", "down"] as const).map((way) => h("button", {
     className: `thumb ${way}`,
-    onclick: () => {
-      vote(s, way);
-      row.className = `suggestion ${s.vote ?? ""}`;
-      thumbs.forEach((t, i) => t.setAttribute("aria-pressed", String(s.vote === (i ? "down" : "up"))));
-      document.querySelector<HTMLElement>(".rated")!.hidden = !current.suggestions.some((x) => x.vote);
-    },
+    onclick: () => rate(way),
     title: way === "up" ? "More like this" : "Less like this",
-    aria: { label: `${way === "up" ? "More" : "Less"} like ${s.song.title}`, pressed: String(s.vote === way) },
+    aria: { label: `${way === "up" ? "More" : "Less"} like ${s.song.title}`, pressed: String(s.rating === way) },
   }, icon("up")));
-  const row = h("li", { className: `suggestion ${s.vote ?? ""}` },
+  const row = h("li", { className: `suggestion ${s.rating ?? ""}` },
     play,
     h("div", { className: "words" },
       h("strong", {}, s.song.title),
@@ -360,7 +357,7 @@ function output() {
       list.length
         ? h("ul", {}, ...list.map(suggestionRow))
         : h("p", { className: "hint" }, current.songs.length ? "Set the slider and how many songs you want, then find songs." : "Add some songs first, then find more that fit."),
-      h("p", { className: "hint rated", hidden: !list.some((s) => s.vote) }, "Your ratings shape the next search. Press Find more to use them.")));
+      h("p", { className: "hint rated", hidden: !list.some((s) => s.rating) }, "Your ratings shape the next search. Press Find more to use them.")));
 }
 
 function settings() {
@@ -413,13 +410,12 @@ function render() {
 }
 
 async function start() {
-  [playlists, hasKey] = await Promise.all([api.loadPlaylists(), api.hasKey()]);
-  if (!playlists.length) playlists.push(blank());
+  [playlists, hasKey] = await Promise.all([api.playlists(), api.hasKey()]);
   current = playlists[0];
   render();
   await getCurrentWebview().onDragDropEvent(({ payload }) => {
     document.body.classList.toggle("dropping", payload.type === "enter" || payload.type === "over");
-    if (payload.type === "drop" && payload.paths.length) bringIn((on) => api.readFiles(payload.paths, on));
+    if (payload.type === "drop" && payload.paths.length) bringIn((id, on) => api.addFiles(id, payload.paths, on));
   });
 }
 

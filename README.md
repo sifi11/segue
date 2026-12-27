@@ -67,7 +67,7 @@ To try suggestions from a terminal:
 cargo run -p segue-core --example try -- "https://open.spotify.com/playlist/..."
 ```
 
-The code that reads links and picks songs is in `crates/segue-core`, and the app around it is in `src-tauri` and `src`. [GLOSSARY.md](GLOSSARY.md) explains the terms used in the code, and [docs/adr](docs/adr) records the main decisions.
+The code that reads links, changes playlists and picks songs is in `crates/segue-core`. The app around it is in `src-tauri`, which holds and saves the playlists, and `src`, which draws them. [GLOSSARY.md](GLOSSARY.md) explains the terms used in the code, and [docs/adr](docs/adr) records the main decisions.
 
 ## Credits
 

@@ -5,12 +5,10 @@ use crate::http::Http;
 use crate::song::split_artist_title;
 use crate::sources::{files, pandora, parse_link, spotify, youtube, Found, Link};
 use crate::Song;
-use serde::Serialize;
-use std::collections::HashSet;
 use std::path::PathBuf;
 
-#[derive(Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// May hold the same song twice. `Playlist::add` sorts that out.
+#[derive(Debug, Default)]
 pub struct Import {
     pub songs: Vec<Song>,
     /// Things that went wrong or came through incomplete, ready to show.
@@ -105,14 +103,12 @@ async fn fetch(http: &Http, link: Link) -> crate::http::Result<Found> {
     }
 }
 
-/// Confirms guessed names and drops repeats.
+/// Confirms guessed names.
 async fn finish(http: &Http, mut out: Import, progress: impl Fn(String)) -> Import {
     if out.songs.iter().any(|s| s.needs_check) {
         progress("Matching songs".into());
         confirm(http, &mut out.songs).await;
     }
-    let mut seen = HashSet::new();
-    out.songs.retain(|s| seen.insert(s.key()));
     out
 }
 

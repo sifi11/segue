@@ -1,5 +1,6 @@
 //! Reads the links or audio files given as arguments and prints suggestions:
 //! cargo run -p segue-core --example try -- <link or file>...
+use segue_core::playlist::{Change, Playlist};
 use segue_core::{http::Http, import, suggest::*};
 
 #[tokio::main]
@@ -22,18 +23,14 @@ async fn main() {
         .filter(|s| s.needs_check)
         .take(8)
         .for_each(|s| println!("  ? {}", s.label()));
+    let mut playlist = Playlist::default();
+    playlist.add(got);
+    playlist.change(Change::Count { count: 12 });
     let key = std::env::var("LASTFM_KEY").ok();
     let cache = Cache::default();
     for adventure in [0.0, 1.0] {
-        let req = Request {
-            songs: got.songs.clone(),
-            liked: vec![],
-            disliked: vec![],
-            shown: vec![],
-            count: 12,
-            adventure,
-        };
-        match suggest(&http, &cache, key.as_deref(), req, |_| {}).await {
+        playlist.change(Change::Adventure { adventure });
+        match suggest(&http, &cache, key.as_deref(), playlist.request(), |_| {}).await {
             Ok(o) => {
                 println!("adventure {adventure}: {} obscure", o.obscure.len());
                 o.suggestions.iter().for_each(|s| {
