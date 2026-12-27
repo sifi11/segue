@@ -1,42 +1,82 @@
 //! Playlists and the Last.fm key, as files in the app's data folder.
 
+use segue_core::playlist::{Id, Playlist, Playlists, View};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
+/// Holds the only copy of the playlists while the app is open, and saves it after every change.
 pub struct Store {
     dir: PathBuf,
+    playlists: Mutex<Playlists>,
     writing: Mutex<()>,
+}
+
+/// A playlist after a change, and anything the user should know. A failed save is a note, because the change itself stands.
+#[derive(Debug, Serialize)]
+pub struct Changed {
+    pub playlist: View,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Listing {
+    pub playlists: Vec<View>,
+    pub notes: Vec<String>,
 }
 
 impl Store {
     pub fn open(dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&dir)?;
+        let playlists = Mutex::new(Playlists::new(read_playlists(&dir)));
         Ok(Store {
             dir,
+            playlists,
             writing: Mutex::new(()),
         })
     }
 
-    pub fn playlists(&self) -> Result<Value, String> {
-        let path = self.dir.join("playlists.json");
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Ok(json!([]));
-        };
-        match serde_json::from_str::<Value>(&text) {
-            Ok(v) if v.is_array() => Ok(v),
-            // Keep a file that can't be read rather than saving over it.
-            _ => {
-                let _ = fs::rename(&path, self.dir.join("playlists.unreadable.json"));
-                Ok(json!([]))
-            }
+    pub fn views(&self) -> Vec<View> {
+        self.lock().views()
+    }
+
+    pub fn blank(&self) -> View {
+        self.lock().blank().view()
+    }
+
+    /// Reads from a playlist. None when it has been deleted.
+    pub fn read<T>(&self, id: Id, look: impl FnOnce(&Playlist) -> T) -> Option<T> {
+        self.lock().get(id).map(|p| look(p))
+    }
+
+    /// Changes a playlist and saves. `change` returns notes for the user. None when the playlist has been deleted.
+    pub fn change(&self, id: Id, change: impl FnOnce(&mut Playlist) -> Vec<String>) -> Option<Changed> {
+        let mut all = self.lock();
+        let playlist = all.get(id)?;
+        let mut notes = change(playlist);
+        let playlist = playlist.view();
+        notes.extend(self.save(&all).err());
+        Some(Changed { playlist, notes })
+    }
+
+    pub fn delete(&self, id: Id) -> Listing {
+        let mut all = self.lock();
+        all.delete(id);
+        Listing {
+            playlists: all.views(),
+            notes: self.save(&all).err().into_iter().collect(),
         }
     }
 
-    pub fn save_playlists(&self, playlists: &Value) -> Result<(), String> {
-        self.write("playlists.json", playlists)
+    fn lock(&self) -> MutexGuard<'_, Playlists> {
+        self.playlists.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save(&self, all: &Playlists) -> Result<(), String> {
+        self.write("playlists.json", &json!(all.saved()))
     }
 
     pub fn key(&self) -> Option<String> {
@@ -58,6 +98,19 @@ impl Store {
     }
 }
 
+fn read_playlists(dir: &Path) -> Vec<Playlist> {
+    let path = dir.join("playlists.json");
+    let text = match fs::read(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return vec![],
+        text => text.unwrap_or_default(),
+    };
+    serde_json::from_slice(&text).unwrap_or_else(|_| {
+        // Keep a file that can't be read rather than saving over it.
+        let _ = fs::rename(&path, dir.join("playlists.unreadable.json"));
+        vec![]
+    })
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut o = fs::OpenOptions::new();
     o.write(true).create(true).truncate(true);
@@ -71,21 +124,90 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use segue_core::playlist::Change;
+
+    /// A folder of its own for one test, removed afterwards.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("segue-test-{}-{name}", std::process::id()));
+            Dir(dir)
+        }
+
+        fn open(&self) -> Store {
+            Store::open(self.0.clone()).unwrap()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn rename(s: &Store, id: Id, name: &str) -> Option<Changed> {
+        s.change(id, |p| {
+            p.change(Change::Name { name: name.into() });
+            vec!["said".into()]
+        })
+    }
 
     #[test]
-    fn keeps_playlists_and_sets_broken_files_aside() {
-        let dir = std::env::temp_dir().join(format!("segue-test-{}", std::process::id()));
-        let s = Store::open(dir.clone()).unwrap();
-        assert_eq!(s.playlists().unwrap(), json!([]));
-        s.save_playlists(&json!([{"name": "A"}])).unwrap();
-        s.save_playlists(&json!([{"name": "B"}])).unwrap();
-        assert_eq!(s.playlists().unwrap()[0]["name"], "B");
+    fn saves_every_change() {
+        let dir = Dir::new("saves");
+        let s = dir.open();
+        let first = s.views()[0].id;
+        assert_eq!(rename(&s, first, "A").unwrap().notes, ["said"]);
+        let second = s.blank().id;
+        rename(&s, second, "B").unwrap();
+        s.blank();
+        let names = |s: Store| s.views().into_iter().map(|v| v.name).collect::<Vec<_>>();
+        assert_eq!(names(dir.open()), ["A", "B"]);
+
+        assert_eq!(s.delete(first).playlists.len(), 2);
+        assert_eq!(names(dir.open()), ["B"]);
+    }
+
+    #[test]
+    fn a_job_for_a_deleted_playlist_changes_nothing() {
+        let dir = Dir::new("deleted");
+        let s = dir.open();
+        let id = s.views()[0].id;
+        s.delete(id);
+        assert!(rename(&s, id, "Ghost").is_none());
+        assert!(s.read(id, Playlist::view).is_none());
+        assert_eq!(s.views()[0].name, "");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_change_and_says_so() {
+        let dir = Dir::new("failed");
+        let s = dir.open();
+        // A folder in the way of the temporary file makes the write fail.
+        fs::create_dir(dir.0.join("playlists.tmp")).unwrap();
+        let changed = rename(&s, s.views()[0].id, "Mix").unwrap();
+        assert!(changed.notes[1].starts_with("Couldn't save"), "{:?}", changed.notes);
+        assert_eq!(s.views()[0].name, "Mix");
+    }
+
+    #[test]
+    fn sets_broken_files_aside() {
+        for (name, text) in [("cut", "{oops"), ("shape", r#"[{"songs": 3}]"#), ("empty", "")] {
+            let dir = Dir::new(name);
+            fs::create_dir_all(&dir.0).unwrap();
+            fs::write(dir.0.join("playlists.json"), text).unwrap();
+            assert_eq!(dir.open().views().len(), 1);
+            assert_eq!(fs::read_to_string(dir.0.join("playlists.unreadable.json")).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn keeps_the_key() {
+        let dir = Dir::new("key");
+        let s = dir.open();
         assert_eq!(s.key(), None);
         s.set_key("k").unwrap();
         assert_eq!(s.key().as_deref(), Some("k"));
-        fs::write(dir.join("playlists.json"), "{oops").unwrap();
-        assert_eq!(s.playlists().unwrap(), json!([]));
-        assert!(dir.join("playlists.unreadable.json").exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -5,23 +5,55 @@ mod store;
 use segue_core::catalog::{itunes, lastfm, listenbrainz};
 use segue_core::http::Http;
 use segue_core::import::{self, Import};
-use segue_core::suggest::{suggest, Cache, Outcome, Request};
+use segue_core::playlist::{Change, Id, Playlist, View};
+use segue_core::suggest::{suggest, Cache};
 use segue_core::Song;
+use serde::Serialize;
 use std::path::PathBuf;
-use store::Store;
+use store::{Changed, Listing, Store};
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 type Reply<T> = Result<T, String>;
 
+#[derive(Serialize)]
+struct Imported {
+    #[serde(flatten)]
+    changed: Changed,
+    /// How many songs were read, whether or not they were new.
+    read: usize,
+}
+
+fn add(store: &Store, id: Id, import: Import) -> Option<Imported> {
+    let read = import.songs.len();
+    let changed = store.change(id, |p| p.add(import))?;
+    Some(Imported { changed, read })
+}
+
+// Jobs answer with nothing when their playlist was deleted while they ran.
+
 #[tauri::command]
-async fn read_text(http: State<'_, Http>, text: String, progress: Channel<String>) -> Reply<Import> {
-    Ok(import::read_text(&http, &text, |p| drop(progress.send(p))).await)
+async fn add_text(
+    http: State<'_, Http>,
+    store: State<'_, Store>,
+    playlist: Id,
+    text: String,
+    progress: Channel<String>,
+) -> Reply<Option<Imported>> {
+    let import = import::read_text(&http, &text, |p| drop(progress.send(p))).await;
+    Ok(add(&store, playlist, import))
 }
 
 #[tauri::command]
-async fn read_files(http: State<'_, Http>, paths: Vec<PathBuf>, progress: Channel<String>) -> Reply<Import> {
-    Ok(import::read_files(&http, paths, |p| drop(progress.send(p))).await)
+async fn add_files(
+    http: State<'_, Http>,
+    store: State<'_, Store>,
+    playlist: Id,
+    paths: Vec<PathBuf>,
+    progress: Channel<String>,
+) -> Reply<Option<Imported>> {
+    let import = import::read_files(&http, paths, |p| drop(progress.send(p))).await;
+    Ok(add(&store, playlist, import))
 }
 
 #[tauri::command]
@@ -29,13 +61,40 @@ async fn find_songs(
     http: State<'_, Http>,
     cache: State<'_, Cache>,
     store: State<'_, Store>,
-    request: Request,
+    playlist: Id,
     progress: Channel<String>,
-) -> Reply<Outcome> {
+) -> Reply<Option<Changed>> {
+    let Some(request) = store.read(playlist, Playlist::request) else {
+        return Ok(None);
+    };
     let key = store.key();
-    suggest(&http, &cache, key.as_deref(), request, |p| drop(progress.send(p)))
+    let outcome = suggest(&http, &cache, key.as_deref(), request, |p| drop(progress.send(p)))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(store.change(playlist, |p| p.take(outcome)))
+}
+
+#[tauri::command]
+fn playlists(store: State<'_, Store>) -> Vec<View> {
+    store.views()
+}
+
+#[tauri::command]
+fn blank_playlist(store: State<'_, Store>) -> View {
+    store.blank()
+}
+
+#[tauri::command]
+fn delete_playlist(store: State<'_, Store>, playlist: Id) -> Listing {
+    store.delete(playlist)
+}
+
+#[tauri::command]
+fn change_playlist(store: State<'_, Store>, playlist: Id, change: Change) -> Option<Changed> {
+    store.change(playlist, |p| {
+        p.change(change);
+        vec![]
+    })
 }
 
 #[tauri::command]
@@ -48,16 +107,6 @@ async fn preview(http: State<'_, Http>, song: Song) -> Reply<Option<itunes::Prev
 async fn spotify_page(http: State<'_, Http>, song: Song) -> Reply<Option<String>> {
     let id = listenbrainz::spotify_id(&http, &song).await.map_err(|e| e.to_string())?;
     Ok(id.map(|id| format!("https://open.spotify.com/track/{id}")))
-}
-
-#[tauri::command]
-fn load_playlists(store: State<'_, Store>) -> Reply<serde_json::Value> {
-    store.playlists()
-}
-
-#[tauri::command]
-fn save_playlists(store: State<'_, Store>, playlists: serde_json::Value) -> Reply<()> {
-    store.save_playlists(&playlists)
 }
 
 #[tauri::command]
@@ -86,13 +135,15 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            read_text,
-            read_files,
+            add_text,
+            add_files,
             find_songs,
+            playlists,
+            blank_playlist,
+            delete_playlist,
+            change_playlist,
             preview,
             spotify_page,
-            load_playlists,
-            save_playlists,
             has_key,
             set_key
         ])

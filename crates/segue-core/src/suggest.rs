@@ -5,7 +5,6 @@ use crate::http::{Http, Result};
 use crate::rank::{rank, Options, Seed, Suggestion};
 use crate::Song;
 use futures::{stream, StreamExt, TryStreamExt};
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::Mutex;
@@ -16,8 +15,7 @@ pub const OBSCURE: usize = 10;
 const MAX_SEEDS: usize = 150;
 const MAX_ARTIST_LOOKUPS: usize = 12;
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct Request {
     pub songs: Vec<Song>,
     pub liked: Vec<Song>,
@@ -28,8 +26,7 @@ pub struct Request {
     pub adventure: f64,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug)]
 pub struct Outcome {
     pub suggestions: Vec<Suggestion>,
     /// Songs with too little listening data to lead anywhere.
