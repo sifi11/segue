@@ -1,0 +1,19 @@
+{
+  "identifier": "default",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://open.spotify.com/*" },
+        { "url": "https://www.pandora.com/*" },
+        { "url": "https://www.youtube.com/*" },
+        { "url": "https://music.apple.com/*" },
+        { "url": "https://itunes.apple.com/*" },
+        { "url": "https://www.last.fm/*" }
+      ]
+    }
+  ]
+}
