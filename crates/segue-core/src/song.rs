@@ -43,7 +43,7 @@ impl Song {
 
     /// Two entries with the same key are the same song, whichever edition or service they came from.
     pub fn key(&self) -> String {
-        format!("{}|{}", artist_key(self.main_artist()), normalize(main_title(&self.title)))
+        format!("{}|{}", artist_key(self.main_artist()), title_key(&self.title))
     }
 
     pub fn label(&self) -> String {
@@ -87,6 +87,84 @@ pub fn main_title(title: &str) -> &str {
         Some(m) if m.start() > 0 => title[..m.start()].trim(),
         _ => title.trim(),
     }
+}
+
+/// Titles with the same key name the same song. Notes are ignored, except that numbered parts stay apart:
+/// "Runaway, Pt. 2" and "Runaway (Part II)" match each other, but not "Runaway".
+pub fn title_key(title: &str) -> String {
+    let (base, part) = split_part(title);
+    match part {
+        Some(part) => format!("{}#{part}", normalize(base)),
+        None => normalize(base),
+    }
+}
+
+/// The part a title names, such as "2" or "1-5".
+pub fn part(title: &str) -> Option<String> {
+    split_part(title).1
+}
+
+fn split_part(title: &str) -> (&str, Option<String>) {
+    const NUMBER: &str = r"(?:\d{1,3}|[ivx]+|one|two|three|four|five|six|seven|eight|nine|ten)";
+    static PART: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"(?i)\b(?:parts?|pts?)\b\.?\s*({NUMBER}(?:\s*(?:[-–—&+,/]|and|to)\s*{NUMBER})*)\b|\b(?:part|pt)(\d{{1,3}})\b"
+        ))
+        .unwrap()
+    });
+    static EACH: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)\b{NUMBER}\b")).unwrap());
+
+    let base = main_title(title);
+    for found in PART.captures_iter(title) {
+        let whole = found.get(0).unwrap();
+        // Before the notes, only the end of a title numbers it: "Runaway, Pt. 2", but not "Part 2 of Me".
+        let base = if whole.start() < base.len() {
+            let before = title[..whole.start()].trim();
+            if whole.end() < base.len() || normalize(before).is_empty() {
+                continue;
+            }
+            before
+        } else {
+            base
+        };
+        let numbers = found.get(1).or(found.get(2)).unwrap().as_str();
+        let numbers: Vec<String> = EACH.find_iter(numbers).map(|n| number(n.as_str()).to_string()).collect();
+        return (base, Some(numbers.join("-")));
+    }
+    (base, None)
+}
+
+/// Reads "2", "II" or "two".
+fn number(text: &str) -> u32 {
+    const WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let text = text.to_lowercase();
+    if let Ok(n) = text.parse() {
+        return n;
+    }
+    if let Some(i) = WORDS.iter().position(|w| *w == text) {
+        return i as u32 + 1;
+    }
+    let digits: Vec<u32> = text
+        .chars()
+        .map(|c| {
+            if c == 'x' {
+                10
+            } else if c == 'v' {
+                5
+            } else {
+                1
+            }
+        })
+        .collect();
+    let mut total = 0;
+    for (i, d) in digits.iter().enumerate() {
+        if digits.get(i + 1).is_some_and(|next| next > d) {
+            total -= *d as i32;
+        } else {
+            total += *d as i32;
+        }
+    }
+    total.unsigned_abs()
 }
 
 /// Whether the title names a remix, live take, demo or similar rather than the usual recording.
@@ -143,6 +221,48 @@ mod tests {
         assert_ne!(Song::new("Radiohead", "Creep").key(), Song::new("TLC", "Creep").key());
         assert_eq!(Song::new("The Strokes", "Reptilia").key(), Song::new("Strokes", "Reptilia").key());
         assert_eq!(Song::new("Lady Gaga & Bruno Mars", "X").key(), Song::new("Lady Gaga", "X").key());
+    }
+
+    #[test]
+    fn numbered_parts_are_different_songs() {
+        let one = "Shine On You Crazy Diamond (Parts I-V)";
+        assert_ne!(title_key(one), title_key("Shine On You Crazy Diamond (Parts VI-IX)"));
+        assert_ne!(title_key(one), title_key("Shine On You Crazy Diamond"));
+        for t in [
+            "Shine On You Crazy Diamond (Pts. 1-5)",
+            "Shine On You Crazy Diamond, Pts. 1–5",
+            "Shine On You Crazy Diamond (Parts One to Five) [2011 Remaster]",
+        ] {
+            assert_eq!(title_key(t), title_key(one), "{t}");
+        }
+        for t in [
+            "Another Brick in the Wall (Part 2)",
+            "Another Brick in the Wall, Pt. 2 - 2011 Remaster",
+            "Another Brick in the Wall Part II (Live)",
+            "Another Brick in the Wall (Pt.2)",
+            "Another Brick in the Wall (Pt2)",
+        ] {
+            assert_eq!(title_key(t), "anotherbrickinthewall#2", "{t}");
+        }
+        assert_eq!(part("Song (Part IX)").as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn ordinary_uses_of_part_are_left_alone() {
+        for t in [
+            "Best Part",
+            "Part of Me",
+            "Part 2 of Me",
+            "Part II",
+            "Parts",
+            "Party 4 U",
+            "Song (Part Vixen)",
+            "Song (Part of a Set)",
+        ] {
+            assert_eq!(part(t), None, "{t}");
+        }
+        assert_eq!(title_key("Part II"), "partii");
+        assert_eq!(title_key("Best Part (feat. H.E.R.)"), "bestpart");
     }
 
     #[test]

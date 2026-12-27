@@ -5,7 +5,7 @@ Suggests songs that fit alongside the ones you already have.
 ## Language
 
 **Song**:
-A piece of music named by its title and main artist. Editions and copies on different services are the same song.
+A piece of music named by its title and main artist. Editions and copies on different services are the same song. Numbered parts of a longer piece are different songs.
 _Avoid_: Track, video, file
 
 **Playlist**:
