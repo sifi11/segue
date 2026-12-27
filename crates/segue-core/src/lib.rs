@@ -4,6 +4,7 @@
 pub mod catalog;
 pub mod http;
 pub mod import;
+pub mod playlist;
 pub mod rank;
 pub mod song;
 pub mod sources;
