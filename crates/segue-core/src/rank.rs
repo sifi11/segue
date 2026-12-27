@@ -7,7 +7,7 @@
 use crate::catalog::Neighbour;
 use crate::song::{artist_key, is_variant};
 use crate::Song;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const PER_ARTIST: usize = 3;
@@ -25,7 +25,7 @@ pub struct Options<'a> {
     pub exclude: &'a HashSet<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestion {
     pub song: Song,
