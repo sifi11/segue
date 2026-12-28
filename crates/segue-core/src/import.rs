@@ -1,6 +1,6 @@
 //! Turns pasted text and files into songs.
 
-use crate::catalog::listenbrainz;
+use crate::confirm::confirm;
 use crate::http::Http;
 use crate::song::split_artist_title;
 use crate::sources::{files, pandora, parse_link, spotify, youtube, Found, Link};
@@ -110,38 +110,4 @@ async fn finish(http: &Http, mut out: Import, progress: impl Fn(String)) -> Impo
         confirm(http, &mut out.songs).await;
     }
     out
-}
-
-/// Checks guessed songs against ListenBrainz: as written, then swapped ("Title - Artist"), then by search.
-/// Whatever can't be confirmed keeps its flag, so the user can fix it.
-async fn confirm(http: &Http, songs: &mut [Song]) {
-    let unsure: Vec<usize> = (0..songs.len()).filter(|&i| songs[i].needs_check).collect();
-    let (named, unnamed): (Vec<usize>, Vec<usize>) = unsure.into_iter().partition(|&i| songs[i].is_usable());
-
-    let mut asks: Vec<Song> = named.iter().map(|&i| songs[i].clone()).collect();
-    asks.extend(named.iter().map(|&i| Song::new(&songs[i].title, songs[i].main_artist())));
-    let Ok(hits) = listenbrainz::look_up(http, &asks).await else {
-        return;
-    };
-    let mut left = unnamed;
-    for (n, &i) in named.iter().enumerate() {
-        match hits[n].as_ref().or(hits[n + named.len()].as_ref()) {
-            Some(hit) => accept(&mut songs[i], hit.song.clone()),
-            None => left.push(i),
-        }
-    }
-    for i in left.into_iter().take(40) {
-        let words = format!("{} {}", songs[i].main_artist(), songs[i].title);
-        match listenbrainz::search(http, words.trim()).await {
-            Ok(Some(hit)) => accept(&mut songs[i], hit),
-            Ok(None) => {}
-            Err(_) => return,
-        }
-    }
-}
-
-fn accept(song: &mut Song, found: Song) {
-    song.title = found.title;
-    song.artists = found.artists;
-    song.needs_check = false;
 }
