@@ -23,6 +23,8 @@ pub struct Options<'a> {
     pub adventure: f64,
     /// Songs never to suggest, by key.
     pub exclude: &'a HashSet<String>,
+    /// Artists with a song in the playlist, by key. The seeds can't tell: they may be a sample, and include liked songs.
+    pub known_artists: &'a HashSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,7 +46,6 @@ struct Candidate {
 
 pub fn rank(seeds: &[Seed], disliked: &[Seed], opts: &Options) -> Vec<Suggestion> {
     let adventure = opts.adventure.clamp(0.0, 1.0);
-    let known: HashSet<String> = seeds.iter().map(|s| artist_key(s.song.main_artist())).collect();
     let own: HashSet<String> = seeds.iter().chain(disliked).map(|s| s.song.key()).collect();
 
     let mut pool: HashMap<String, Candidate> = HashMap::new();
@@ -58,7 +59,7 @@ pub fn rank(seeds: &[Seed], disliked: &[Seed], opts: &Options) -> Vec<Suggestion
                 let artist = artist_key(n.song.main_artist());
                 Candidate {
                     song: n.song.clone(),
-                    known: known.contains(&artist),
+                    known: opts.known_artists.contains(&artist),
                     artist,
                     votes: HashMap::new(),
                     plays: None,
@@ -154,6 +155,7 @@ mod tests {
     }
 
     fn pick(seeds: &[Seed], disliked: &[Seed], count: usize, adventure: f64) -> Vec<Suggestion> {
+        let known_artists = seeds.iter().map(|s| artist_key(s.song.main_artist())).collect();
         rank(
             seeds,
             disliked,
@@ -161,6 +163,7 @@ mod tests {
                 count,
                 adventure,
                 exclude: &HashSet::new(),
+                known_artists: &known_artists,
             },
         )
     }

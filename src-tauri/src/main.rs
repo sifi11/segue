@@ -5,8 +5,9 @@ mod store;
 use segue_core::catalog::{itunes, lastfm, listenbrainz};
 use segue_core::http::Http;
 use segue_core::import::{self, Import};
+use segue_core::neighbours::Neighbours;
 use segue_core::playlist::{Change, Id, Playlist, View};
-use segue_core::suggest::{suggest, Cache};
+use segue_core::suggest::suggest;
 use segue_core::Song;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -58,8 +59,7 @@ async fn add_files(
 
 #[tauri::command]
 async fn find_songs(
-    http: State<'_, Http>,
-    cache: State<'_, Cache>,
+    neighbours: State<'_, Neighbours>,
     store: State<'_, Store>,
     playlist: Id,
     progress: Channel<String>,
@@ -68,7 +68,7 @@ async fn find_songs(
         return Ok(None);
     };
     let key = store.key();
-    let outcome = suggest(&http, &cache, key.as_deref(), request, |p| drop(progress.send(p)))
+    let outcome = suggest(&neighbours, key.as_deref(), request, |p| drop(progress.send(p)))
         .await
         .map_err(|e| e.to_string())?;
     Ok(store.change(playlist, |p| p.take(outcome)))
@@ -125,11 +125,12 @@ async fn set_key(http: State<'_, Http>, store: State<'_, Store>, key: String) ->
 }
 
 fn main() {
+    let http = Http::default();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(Http::default())
-        .manage(Cache::default())
+        .manage(Neighbours::new(http.clone()))
+        .manage(http)
         .setup(|app| {
             app.manage(Store::open(app.path().app_data_dir()?)?);
             Ok(())
