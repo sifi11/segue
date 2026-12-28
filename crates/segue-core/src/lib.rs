@@ -2,6 +2,7 @@
 //! See GLOSSARY.md for the vocabulary used here.
 
 pub mod catalog;
+mod confirm;
 pub mod http;
 pub mod import;
 pub mod neighbours;
