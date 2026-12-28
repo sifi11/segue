@@ -72,7 +72,6 @@ async function bringIn(read: (on: number, progress: (t: string) => void) => Prom
       showProgress();
     });
     take(got, "import");
-    if (got?.read) draft = "";
   } catch (e) {
     notes.push({ on, from: "import", text: message(e) });
   } finally {
@@ -80,6 +79,14 @@ async function bringIn(read: (on: number, progress: (t: string) => void) => Prom
     render();
   }
 }
+
+const addDraft = () => bringIn(async (id, on) => {
+  const text = draft;
+  const got = await api.addText(id, text, on);
+  // Anything typed in the meantime hasn't been read yet, so it stays.
+  if (got?.read && draft === text) draft = "";
+  return got;
+});
 
 async function chooseFiles() {
   const picked = await open({ multiple: true, filters: [{ name: "Audio", extensions: ["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"] }] });
@@ -224,11 +231,11 @@ function input() {
     onkeydown: (e: KeyboardEvent) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && draft.trim()) {
         e.preventDefault();
-        bringIn((id, on) => api.addText(id, draft, on));
+        addDraft();
       }
     },
   });
-  const add = h("button", { disabled: !draft.trim() || !!busy, onclick: () => bringIn((id, on) => api.addText(id, draft, on)) }, reading ? "Adding…" : "Add songs");
+  const add = h("button", { disabled: !draft.trim() || !!busy, onclick: addDraft }, reading ? "Adding…" : "Add songs");
   const name = h("input", { className: "name", value: current.name, placeholder: "Untitled playlist", aria: { label: "Playlist name" }, onchange: () => changeAndDraw({ kind: "name", name: name.value }) });
   const unsure = current.songs.filter((s) => s.needsCheck || !s.usable);
   const sorted = [...unsure, ...current.songs.filter((s) => !unsure.includes(s))];
@@ -344,6 +351,7 @@ function suggestionRow(s: Suggestion) {
       h("div", { className: "links" }, ...(["Spotify", "Pandora", "YouTube"] as const).map((name) =>
         h("button", { className: "service", aria: { label: `Open ${s.song.title} on ${name}` }, onclick: () => openOn(name, s.song) }, name))),
       ...thumbs));
+  row.dataset.key = `${current.id}/${s.id}`; // ids are only unique within a playlist
   return row;
 }
 
@@ -396,11 +404,11 @@ function render() {
   // Rebuilding the page would otherwise lose the reader's place.
   const at = [".results", ".songs"].map((q) => document.querySelector(q)?.scrollTop ?? 0);
   const focus = document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.id;
-  const kept = new Map([...document.querySelectorAll<HTMLElement>(".suggestion .store")].map((e) => [e.closest(".suggestion")!.querySelector(".words")!.firstChild!.textContent, [...e.childNodes]]));
+  const kept = new Map([...document.querySelectorAll<HTMLElement>(".suggestion .store")].map((e) => [e.closest<HTMLElement>(".suggestion")!.dataset.key, [...e.childNodes]]));
   player.stop();
   app.replaceChildren(sidebar(), input(), output());
-  for (const row of document.querySelectorAll(".suggestion")) {
-    row.querySelector(".store")!.append(...(kept.get(row.querySelector("strong")!.textContent) ?? []));
+  for (const row of document.querySelectorAll<HTMLElement>(".suggestion")) {
+    row.querySelector(".store")!.append(...(kept.get(row.dataset.key) ?? []));
   }
   [".results", ".songs"].forEach((q, i) => document.querySelector(q)?.scrollTo({ top: at[i] }));
   if (focus) {
